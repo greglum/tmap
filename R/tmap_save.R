@@ -271,7 +271,7 @@ tmap_save = function(tm=NULL, filename=NA, device=NULL, width=NA, height=NA, uni
 		if (!missing(asp)) args$asp = asp
 		if (!is.na(scale)) args$scale = scale
 		args$animate_disable = TRUE
-		print(tm + do.call("tm_options", args))
+		print(tm + do.call("tm_options", args), stream_animation = ext == "png")
 	}
 
 	if (!is.arrange && !missing(insets_tm) && !missing(insets_vp)) {

@@ -712,8 +712,13 @@ step4_plot = function(tm, vp, return.asp, show, in.shiny, knit, knit_opts, args)
 	FUNgridxlab = paste0("tmap", gs, "GridXLab")
 	FUNgridylab = paste0("tmap", gs, "GridYLab")
 
-	# for inset maps
-	inset_frame_ids = if (nrow(cdt) == 0L) integer(0) else which(sapply(cdt$comp, function(cmp) "bbox" %in% names(cmp)))
+	# Capture inset frames before components are expanded across pages.
+	inset_frames = Filter(function(comp) "bbox" %in% names(comp), cdt$comp)
+
+	stream_animation = isTRUE(args$stream_animation) && gs == "Grid" &&
+		show && !return.asp && is.null(vp) && !o$legend.only && o$npages > 1L &&
+		(o$animate || o$trans_animate)
+	args$stream_animation = NULL
 
 	if (!o$legend.only) {
 		# create table with bounding boxes (the only important property, apart from settings)
@@ -831,11 +836,12 @@ step4_plot = function(tm, vp, return.asp, show, in.shiny, knit, knit_opts, args)
 		# group.zoom_levels = leaflet::groupOptions: zoom levels displayed at
 
 		do.call(tmap_fun(FUNaux), list(o = o, q = q))
+	}
 
-
+	plot_panels = function(pages, facets) {
 		# plot xtab headers
 		if (o$panel.type == "xtab") {
-			for (k in 1:o$npages) {
+			for (k in pages) {
 				labrows = o$panel.labels[[1]]
 				labcols = o$panel.labels[[2]]
 				if (length(labrows) == o$nrows) for (i in 1:o$nrows) do.call(tmap_fun(FUNxtab), list(label = labrows[i], facet_row = i, facet_page = k, o = o))
@@ -847,19 +853,19 @@ step4_plot = function(tm, vp, return.asp, show, in.shiny, knit, knit_opts, args)
 
 		# plot xlab and ylab
 		if (o$xlab.show) {
-			for (k in 1:o$npages) {
+			for (k in pages) {
 				do.call(tmap_fun(FUNxlab), list(facet_page = k, o = o))
 			}
 		}
 		if (o$ylab.show) {
-			for (k in 1:o$npages) {
+			for (k in pages) {
 				do.call(tmap_fun(FUNylab), list(facet_page = k, o = o))
 			}
 		}
 
 
 
-		for (i in seq_len(nrow(d))) {
+		for (i in facets) {
 			bbx = d$bbox[[i]]
 			if (o$panel.type == "wrap") do.call(tmap_fun(FUNwrap), list(label = o$panel.labels[[o$panel.labels.dim]][d[[paste0("by", o$panel.labels.dim_data)]][i]], facet_row = d$row[i], facet_col = d$col[i], facet_page = d$page[i], o = o))
 			if (is.na(d$asp[i])) next
@@ -918,10 +924,9 @@ step4_plot = function(tm, vp, return.asp, show, in.shiny, knit, knit_opts, args)
 			}
 
 			# inset map frame
-			frame_ids = inset_frame_ids
+			frame_ids = seq_along(inset_frames)
 			if (length(frame_ids)) {
-				sfc_bbxs = do.call(c, lapply(frame_ids, function(iid) {
-					ic = cdt$comp[[iid]]
+				sfc_bbxs = do.call(c, lapply(inset_frames, function(ic) {
 					sf::st_transform(tmaptools::bb_poly(ic$bbox), crs = crs)
 				}))
 				# Opus5.5: omit frames that cannot be projected to the main crs, e.g. the
@@ -944,9 +949,9 @@ step4_plot = function(tm, vp, return.asp, show, in.shiny, knit, knit_opts, args)
 					res
 				}
 
-				prp = collect_properties(cdt$comp[frame_ids],
+				prp = collect_properties(inset_frames[frame_ids],
 										 c("box_frame", "box_frame.color", "box_frame.alpha", "box_frame.lwd", "box_frame.lty", "box_bg", "box_bg.color", "box_bg.alpha"))
-				calld = lapply(cdt$comp[frame_ids], function(cmp) cmp$called)
+				calld = lapply(inset_frames[frame_ids], function(cmp) cmp$called)
 
 				prp$box_frame[vapply(calld, function(cl) "box_frame.color" %in% cl, FUN.VALUE = logical(1))] = TRUE
 				prp$box_bg[vapply(calld, function(cl) "box_bg.color" %in% cl, FUN.VALUE = logical(1))] = TRUE
@@ -976,6 +981,11 @@ step4_plot = function(tm, vp, return.asp, show, in.shiny, knit, knit_opts, args)
 			do.call(tmap_fun(FUNoverlay), list(bbx = bbx, facet_row = d$row[i], facet_col = d$col[i], facet_page = d$page[i], o = o))
 		}
 
+	}
+
+	pages = seq_len(o$npages)
+	if (!o$legend.only) {
+		if (!stream_animation) plot_panels(pages, seq_len(nrow(d)))
 	} else {
 		# init
 		asp = do.call(tmap_fun(FUNinit), list(o = o, return.asp = return.asp, vp = vp))
@@ -1122,21 +1132,29 @@ step4_plot = function(tm, vp, return.asp, show, in.shiny, knit, knit_opts, args)
 		as.integer(strsplit(x, split = "_")[[1]])
 	}
 
-	if (nrow(cdt) > 0L) for (k in seq_len(o$npages)) {
-		klegs = cdt[is.na(page) | (page == k), ] # was by3__ instead of page
-		#klegs[, pos.h.id := pos.h][pos.h %in% c("left", "center", "right"), pos.h.id:="lower"][pos.h %in% c("LEFT", "CENTER", "RIGHT"), pos.h.id:="upper"]
-		#klegs[, pos.v.id := pos.v][pos.v %in% c("top", "center", "bottom"), pos.v.id:="lower"][pos.v %in% c("TOP", "CENTER", "BOTTOM"), pos.v.id:="upper"]
+	plot_components = function(k) {
+		if (!nrow(cdt)) return(invisible(NULL))
+		klegs = cdt[is.na(page) | (page == k), ]
 
 		# find group ids
 		klegs$id = paste(klegs$class, klegs$cell.h, klegs$cell.v, klegs$pos.h, klegs$pos.v,
 						 sapply(klegs$comp, function(comp) paste(comp$position$just.h, comp$position$just.v, sep = "_")), sep = "_")
-		# just.id = NULL
-		# klegs$just.id = sapply(klegs$comp, function(l) paste(l$position$just.h, l$position$just.v, sep = "."))
-		# klegs[, id:=paste(pos.h.id, pos.v.id, just.id, class, sep = "__")]
-		klegs[, do.call(tmap_fun(legfun), args = list(comp = .SD$comp, o = o, facet_row = toI(.SD$facet_row[1]), facet_col = toI(.SD$facet_col[1]), facet_page = k, class = .SD$class[1], stack = .SD$stack, stack_auto = .SD$stack_auto, pos.h = .SD$pos.h, pos.v = .SD$pos.v, .SD$bbox)), by = list(facet_row, facet_col, id), .SDcols = c("comp", "facet_row", "facet_col", "class", "stack", "stack_auto", "pos.h", "pos.v", "bbox")]
+		klegs[, {
+			do.call(tmap_fun(legfun), list(comp = .SD$comp, o = o, facet_row = toI(.SD$facet_row[1]), facet_col = toI(.SD$facet_col[1]), facet_page = k, class = .SD$class[1], stack = .SD$stack, stack_auto = .SD$stack_auto, pos.h = .SD$pos.h, pos.v = .SD$pos.v, .SD$bbox))
+			NULL
+		}, by = list(facet_row, facet_col, id), .SDcols = c("comp", "facet_row", "facet_col", "class", "stack", "stack_auto", "pos.h", "pos.v", "bbox")]
+	}
+
+	if (stream_animation) {
+		tmapGridStream(pages, d$page, plot_panels, plot_components)
+		.TMAP$animation = list(fps = o$fps, play = o$play)
+	} else if (nrow(cdt)) {
+		for (k in pages) plot_components(k)
 	}
 
 	if (show) save_last_map()
+
+	if (stream_animation) return(invisible(NULL))
 
 	if (.TMAP$in.shiny) {
 		.TMAP$q = q
